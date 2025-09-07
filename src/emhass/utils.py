@@ -589,6 +589,7 @@ def treat_runtimeparams(
         ]
 
         # Loop forecasts, check if value is a list and greater than or equal to forecast_dates
+        # Loop forecasts, check if value is a list and greater than or equal to forecast_dates
         for method, forecast_key in enumerate(list_forecast_key):
             if forecast_key in runtimeparams.keys():
                 forecast_input = runtimeparams[forecast_key]
@@ -601,22 +602,31 @@ def treat_runtimeparams(
                         forecast_data_df["time"], format="ISO8601", utc=True
                     ).dt.tz_convert(time_zone)
 
-                    # align index with forecast_dates
+                    # align index with forecast_dates (upsample to 5-min, leave gaps, PCHIP-fill)
+                    freq = pd.to_timedelta(optimization_time_step, "minutes")
                     forecast_data_df = (
-                        forecast_data_df.resample(
-                            pd.to_timedelta(optimization_time_step, "minutes"),
-                            on="time",
-                        )
+                        forecast_data_df
+                        .resample(freq, on="time")
                         .aggregate({"value": "mean"})
-                        .reindex(forecast_dates, method="nearest")
                     )
-                    forecast_data_df["value"] = (
-                        forecast_data_df["value"].ffill().bfill()
+
+                    # ensure strictly increasing index (no dups)
+                    forecast_data_df = forecast_data_df[~forecast_data_df.index.duplicated(keep="last")].sort_index()
+
+                    # include target stamps so interpolate can evaluate exactly there
+                    union_idx = forecast_data_df.index.union(forecast_dates)
+                    forecast_data_df = (
+                        forecast_data_df
+                        .reindex(union_idx)
+                        .interpolate(method="pchip", limit_direction="both")  # monotone; requires SciPy
+                        .reindex(forecast_dates)
                     )
+
+                    # safety net: fill any residual edge NaNs
+                    forecast_data_df["value"] = forecast_data_df["value"].ffill().bfill()
+
                     forecast_input = forecast_data_df["value"].tolist()
-                if isinstance(forecast_input, list) and len(forecast_input) >= len(
-                    forecast_dates
-                ):
+                if isinstance(forecast_input, list) and len(forecast_input) >= len(forecast_dates):
                     params["passed_data"][forecast_key] = forecast_input
                     params["optim_conf"][forecast_methods[method]] = "list"
                 else:
